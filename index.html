@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#101c1a" />
+    <title>婆罗浮屠 · 灵绳同行 (Borobudur Tether Prototype)</title>
+  </head>
+  <body>
+    <div id="app">
+      <div class="stage-shell">
+        <canvas id="game-canvas" width="1280" height="720" aria-label="Borobudur co-op rope playground"></canvas>
+
+        <!-- 顶部极简毛玻璃栏 -->
+        <header class="hud-top">
+          <div class="hud-brand">
+            <span class="brand-dot"></span>
+            <span class="brand-title">婆罗浮屠 · 灵绳</span>
+            <span class="brand-sub" id="status-badge">双人手感试验场</span>
+          </div>
+
+          <div class="mode-switch" role="tablist" aria-label="操控模式">
+            <button id="btn-mode-local" class="mode-btn active" role="tab" aria-selected="true" type="button">
+              单人双控
+            </button>
+            <button id="btn-mode-online" class="mode-btn" role="tab" aria-selected="false" type="button">
+              联机测试
+            </button>
+          </div>
+
+          <div class="hud-actions">
+            <button id="btn-ai-toggle" class="chip-btn active" type="button" title="Tab 切换 AI 助手">
+              AI 助手: 开
+            </button>
+            <button id="btn-orb-spawn" class="chip-btn" type="button" title="投放测试石球弹射">
+              投石球
+            </button>
+            <button id="btn-mute" class="chip-btn icon-btn" type="button" title="音效开关" aria-label="音效开关">
+              ♪
+            </button>
+            <button id="btn-reset" class="chip-btn icon-btn" type="button" title="重置 (R)" aria-label="重置关卡">
+              ↻
+            </button>
+          </div>
+        </header>
+
+        <!-- 联机测试浮层面板（仅联机模式展开） -->
+        <section id="online-panel" class="online-panel hidden" aria-label="联机配置">
+          <div class="online-row">
+            <label for="ws-url-input">信令地址</label>
+            <input
+              id="ws-url-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              value="wss://villia-relay.你的子域.workers.dev/ws"
+              placeholder="wss://.../ws"
+            />
+          </div>
+          <div class="online-row">
+            <label for="room-input">房间号</label>
+            <input
+              id="room-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              value="borobudur-01"
+              maxlength="32"
+              placeholder="room-id"
+            />
+            <button id="btn-role-toggle" class="chip-btn" type="button">身份: P1</button>
+            <button id="btn-connect" class="chip-btn primary-btn" type="button">连接</button>
+            <button id="btn-disconnect" class="chip-btn hidden" type="button">断开</button>
+          </div>
+          <div class="online-meta">
+            <span id="net-status" class="net-status">未连接 · 优先 WebRTC P2P + WS 中继</span>
+            <span id="net-rtt" class="net-rtt"></span>
+          </div>
+        </section>
+
+        <!-- 底部按键提示（桌面端显示） -->
+        <div class="hud-hints" id="hud-hints">
+          <span><kbd>A/D</kbd> <kbd>W</kbd> <kbd>S</kbd> P1 琥珀（S 锚定/拉拽）</span>
+          <span class="hint-sep">·</span>
+          <span><kbd>←/→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> P2 翠玉（↓ 锚定/拉拽）</span>
+          <span class="hint-sep">·</span>
+          <span><kbd>Tab</kbd> AI 助手</span>
+          <span class="hint-sep">·</span>
+          <span><kbd>R</kbd> 重置</span>
+        </div>
+
+        <!-- 通关横幅 -->
+        <div id="victory-overlay" class="victory-overlay hidden" aria-live="polite">
+          <div class="victory-card">
+            <div class="victory-eyebrow">BOROBUDUR AWAKENED</div>
+            <h2>石碑共鸣 · 双人抵达</h2>
+            <p id="victory-stats">耗时 0.0s · 互救 0 次 · 弹射 0 次</p>
+            <button id="btn-replay" class="chip-btn primary-btn" type="button">再试一次</button>
+          </div>
+        </div>
+
+        <!-- 触控按键层（移动端 / 触屏自动显现） -->
+        <div class="touch-controls" id="touch-controls" aria-hidden="false">
+          <div class="touch-left">
+            <button id="touch-left" class="touch-btn dir-btn" type="button" aria-label="向左">←</button>
+            <button id="touch-right" class="touch-btn dir-btn" type="button" aria-label="向右">→</button>
+          </div>
+          <div class="touch-right">
+            <button id="touch-anchor" class="touch-btn action-btn anchor-btn" type="button" aria-label="锚定与拉绳">
+              <span class="btn-main">锚定</span>
+              <span class="btn-sub">拉绳</span>
+            </button>
+            <button id="touch-jump" class="touch-btn action-btn jump-btn" type="button" aria-label="跳跃">
+              <span class="btn-main">跳</span>
+              <span class="btn-sub">JUMP</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

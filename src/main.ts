@@ -1,0 +1,313 @@
+import './style.css';
+import { SoundEngine } from './audio';
+import { BOROBUDUR_LEVEL } from './level';
+import { NetworkAdapter } from './network';
+import { emptyInput, GameWorld } from './physics';
+import { GameRenderer } from './renderer';
+import type { ControlMode, PlayerInput } from './types';
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+}
+
+const canvas = byId<HTMLCanvasElement>('game-canvas');
+const ctx = canvas.getContext('2d');
+if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+const btnModeLocal = byId<HTMLButtonElement>('btn-mode-local');
+const btnModeOnline = byId<HTMLButtonElement>('btn-mode-online');
+const btnAiToggle = byId<HTMLButtonElement>('btn-ai-toggle');
+const btnOrbSpawn = byId<HTMLButtonElement>('btn-orb-spawn');
+const btnMute = byId<HTMLButtonElement>('btn-mute');
+const btnReset = byId<HTMLButtonElement>('btn-reset');
+const btnReplay = byId<HTMLButtonElement>('btn-replay');
+const onlinePanel = byId<HTMLElement>('online-panel');
+const wsUrlInput = byId<HTMLInputElement>('ws-url-input');
+const roomInput = byId<HTMLInputElement>('room-input');
+const btnRoleToggle = byId<HTMLButtonElement>('btn-role-toggle');
+const btnConnect = byId<HTMLButtonElement>('btn-connect');
+const btnDisconnect = byId<HTMLButtonElement>('btn-disconnect');
+const netStatusEl = byId<HTMLElement>('net-status');
+const netRttEl = byId<HTMLElement>('net-rtt');
+const statusBadge = byId<HTMLElement>('status-badge');
+const victoryOverlay = byId<HTMLElement>('victory-overlay');
+const victoryStats = byId<HTMLElement>('victory-stats');
+
+// Touch buttons
+const touchLeft = byId<HTMLButtonElement>('touch-left');
+const touchRight = byId<HTMLButtonElement>('touch-right');
+const touchJump = byId<HTMLButtonElement>('touch-jump');
+const touchAnchor = byId<HTMLButtonElement>('touch-anchor');
+
+// Detect touch devices to reveal ergonomic controls
+const isTouchDevice =
+  window.matchMedia('(pointer: coarse)').matches ||
+  'ontouchstart' in window ||
+  navigator.maxTouchPoints > 0;
+if (isTouchDevice) {
+  document.body.classList.add('is-touch');
+}
+
+// Globally prevent long-press context menus & selection popups
+window.addEventListener('contextmenu', (e) => {
+  if (!(e.target instanceof HTMLInputElement)) {
+    e.preventDefault();
+  }
+});
+
+const sound = new SoundEngine();
+const world = new GameWorld(BOROBUDUR_LEVEL, sound);
+const renderer = new GameRenderer(ctx);
+
+let mode: ControlMode = 'local';
+let aiEnabled = true;
+let p2ManualOverrideUntil = 0;
+let victoryShown = false;
+
+const network = new NetworkAdapter({
+  onStatus(status, label) {
+    netStatusEl.textContent = label;
+    netStatusEl.classList.remove('ok', 'warn');
+    if (status === 'p2p' || status === 'relay') {
+      netStatusEl.classList.add('ok');
+      btnConnect.classList.add('hidden');
+      btnDisconnect.classList.remove('hidden');
+    } else if (status === 'error' || status === 'connecting') {
+      netStatusEl.classList.add('warn');
+      btnConnect.classList.remove('hidden');
+      btnDisconnect.classList.add('hidden');
+    } else {
+      btnConnect.classList.remove('hidden');
+      btnDisconnect.classList.add('hidden');
+    }
+  },
+  onRtt(ms) {
+    netRttEl.textContent = ms === null ? '' : `${ms} ms`;
+  },
+  onRemoteEvent(ev) {
+    if (ev === 'RESET') {
+      resetGame(false);
+    } else if (ev === 'SPAWN_ORB') {
+      world.spawnTestOrb();
+    }
+  }
+});
+
+// Input tracking
+const keys = new Set<string>();
+let p1JumpQueued = false;
+let p2JumpQueued = false;
+const touchState = { left: false, right: false, jumpHeld: false, jumpQueued: false, anchor: false };
+
+function unlockAudio(): void {
+  sound.unlock();
+}
+
+window.addEventListener('pointerdown', unlockAudio, { passive: true });
+window.addEventListener('keydown', (e) => {
+  unlockAudio();
+
+  if (e.target instanceof HTMLInputElement) return;
+
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
+    e.preventDefault();
+  }
+
+  if (e.code === 'Tab' && !e.repeat) {
+    toggleAi();
+    return;
+  }
+  if (e.code === 'KeyR' && !e.repeat) {
+    resetGame(true);
+    return;
+  }
+  if (e.code === 'KeyO' && !e.repeat) {
+    world.spawnTestOrb();
+    if (mode === 'online') network.sendEvent('SPAWN_ORB');
+    return;
+  }
+
+  if (!keys.has(e.code)) {
+    if (e.code === 'KeyW' || e.code === 'Space') p1JumpQueued = true;
+    if (e.code === 'ArrowUp') {
+      p2JumpQueued = true;
+      p2ManualOverrideUntil = performance.now() + 3000;
+    }
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowDown') {
+      p2ManualOverrideUntil = performance.now() + 3000;
+    }
+  }
+  keys.add(e.code);
+});
+
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+});
+
+window.addEventListener('blur', () => {
+  keys.clear();
+  touchState.left = false;
+  touchState.right = false;
+  touchState.jumpHeld = false;
+  touchState.anchor = false;
+});
+
+function bindTouchHold(
+  btn: HTMLButtonElement,
+  onChange: (pressed: boolean) => void
+): void {
+  const press = (e: PointerEvent): void => {
+    e.preventDefault();
+    unlockAudio();
+    btn.classList.add('pressed');
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    onChange(true);
+  };
+  const release = (e: PointerEvent): void => {
+    e.preventDefault();
+    btn.classList.remove('pressed');
+    onChange(false);
+  };
+  btn.addEventListener('pointerdown', press);
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+  btn.addEventListener('lostpointercapture', release);
+}
+
+bindTouchHold(touchLeft, (p) => {
+  touchState.left = p;
+});
+bindTouchHold(touchRight, (p) => {
+  touchState.right = p;
+});
+bindTouchHold(touchJump, (p) => {
+  if (p && !touchState.jumpHeld) touchState.jumpQueued = true;
+  touchState.jumpHeld = p;
+});
+bindTouchHold(touchAnchor, (p) => {
+  touchState.anchor = p;
+});
+
+function toggleAi(): void {
+  aiEnabled = !aiEnabled;
+  btnAiToggle.classList.toggle('active', aiEnabled);
+  btnAiToggle.textContent = aiEnabled ? 'AI 助手: 开' : 'AI 助手: 关';
+  statusBadge.textContent = mode === 'online' ? '联机测试模式' : aiEnabled ? '单人 + AI 助手' : '双人同屏双控';
+}
+
+function setMode(next: ControlMode): void {
+  mode = next;
+  const isOnline = next === 'online';
+  btnModeLocal.classList.toggle('active', !isOnline);
+  btnModeLocal.setAttribute('aria-selected', String(!isOnline));
+  btnModeOnline.classList.toggle('active', isOnline);
+  btnModeOnline.setAttribute('aria-selected', String(isOnline));
+  onlinePanel.classList.toggle('hidden', !isOnline);
+  btnAiToggle.classList.toggle('hidden', isOnline);
+  statusBadge.textContent = isOnline ? '联机测试模式' : aiEnabled ? '单人 + AI 助手' : '双人同屏双控';
+  if (!isOnline) {
+    network.disconnect();
+  }
+}
+
+function resetGame(broadcast: boolean): void {
+  world.reset();
+  victoryShown = false;
+  victoryOverlay.classList.add('hidden');
+  if (broadcast && mode === 'online') {
+    network.sendEvent('RESET');
+  }
+}
+
+btnModeLocal.addEventListener('click', () => setMode('local'));
+btnModeOnline.addEventListener('click', () => setMode('online'));
+btnAiToggle.addEventListener('click', toggleAi);
+btnOrbSpawn.addEventListener('click', () => {
+  unlockAudio();
+  world.spawnTestOrb();
+  if (mode === 'online') network.sendEvent('SPAWN_ORB');
+});
+btnMute.addEventListener('click', () => {
+  const muted = sound.toggleMute();
+  btnMute.textContent = muted ? '✕' : '♪';
+  btnMute.classList.toggle('active', !muted);
+});
+btnReset.addEventListener('click', () => resetGame(true));
+btnReplay.addEventListener('click', () => resetGame(true));
+
+btnRoleToggle.addEventListener('click', () => {
+  const next = network.getRole() === 'p1' ? 'p2' : 'p1';
+  network.setRole(next);
+  btnRoleToggle.textContent = `身份: ${next.toUpperCase()}`;
+});
+
+btnConnect.addEventListener('click', () => {
+  network.connect(wsUrlInput.value, roomInput.value);
+});
+
+btnDisconnect.addEventListener('click', () => {
+  network.disconnect();
+});
+
+// Main animation loop
+let lastTime = performance.now();
+
+function frame(now: number): void {
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  lastTime = now;
+
+  const p1In: PlayerInput = {
+    left: keys.has('KeyA') || touchState.left,
+    right: keys.has('KeyD') || touchState.right,
+    jumpHeld: keys.has('KeyW') || keys.has('Space') || touchState.jumpHeld,
+    jumpPressed: p1JumpQueued || touchState.jumpQueued,
+    anchor: keys.has('KeyS') || touchState.anchor
+  };
+  p1JumpQueued = false;
+  touchState.jumpQueued = false;
+
+  const p2In: PlayerInput = {
+    left: keys.has('ArrowLeft'),
+    right: keys.has('ArrowRight'),
+    jumpHeld: keys.has('ArrowUp'),
+    jumpPressed: p2JumpQueued,
+    anchor: keys.has('ArrowDown')
+  };
+  p2JumpQueued = false;
+
+  if (mode === 'online' && network.isActive()) {
+    const myRole = network.getRole();
+    const remoteRole = myRole === 'p1' ? 'p2' : 'p1';
+    const localInput = myRole === 'p1' ? p1In : { ...p1In, left: p1In.left || p2In.left, right: p1In.right || p2In.right, jumpHeld: p1In.jumpHeld || p2In.jumpHeld, jumpPressed: p1In.jumpPressed || p2In.jumpPressed, anchor: p1In.anchor || p2In.anchor };
+
+    world.step(
+      dt,
+      myRole === 'p1' ? localInput : emptyInput(),
+      myRole === 'p2' ? localInput : emptyInput(),
+      { remotePlayer: remoteRole, aiFor: null }
+    );
+    network.applyRemoteInterpolation(remoteRole === 'p1' ? world.p1 : world.p2, dt);
+    network.sendLocalState(myRole === 'p1' ? world.p1 : world.p2, now);
+  } else {
+    const useAiForP2 = mode === 'local' && aiEnabled && now > p2ManualOverrideUntil;
+    world.step(dt, p1In, p2In, { remotePlayer: null, aiFor: useAiForP2 ? 'p2' : null });
+  }
+
+  renderer.render(world);
+
+  if (world.stats.won && !victoryShown && world.stats.winTimer > 0.65) {
+    victoryShown = true;
+    victoryStats.textContent = `耗时 ${world.stats.elapsed.toFixed(1)}s · 互救 ${world.stats.rescues} 次 · 弹射石球 ${world.stats.deflects} 次`;
+    victoryOverlay.classList.remove('hidden');
+  }
+
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
