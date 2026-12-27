@@ -1,7 +1,14 @@
 import './style.css';
 import { SoundEngine } from './audio';
 import { BOROBUDUR_LEVEL } from './level';
-import { NetworkAdapter } from './network';
+import {
+  buildInviteUrl,
+  getEffectiveRelayWsUrl,
+  getEffectiveRoomCode,
+  hasInviteParams,
+  NetworkAdapter,
+  normalizeRoomCode
+} from './network';
 import { emptyInput, GameWorld } from './physics';
 import { GameRenderer } from './renderer';
 import type { AiMode, ControlMode, PlayerInput } from './types';
@@ -29,6 +36,9 @@ const roomInput = byId<HTMLInputElement>('room-input');
 const btnRoleToggle = byId<HTMLButtonElement>('btn-role-toggle');
 const btnConnect = byId<HTMLButtonElement>('btn-connect');
 const btnDisconnect = byId<HTMLButtonElement>('btn-disconnect');
+const btnCopyInvite = byId<HTMLButtonElement>('btn-copy-invite');
+const netPill = byId<HTMLButtonElement>('net-pill');
+const panelPill = byId<HTMLElement>('panel-pill');
 const netStatusEl = byId<HTMLElement>('net-status');
 const netRttEl = byId<HTMLElement>('net-rtt');
 const statusBadge = byId<HTMLElement>('status-badge');
@@ -86,15 +96,39 @@ let aiMode: AiMode = AI_MODES[aiModeIndex];
 let p2ManualOverrideUntil = 0;
 let victoryShown = false;
 
+let currentNetStatus: import('./types').NetStatus = 'idle';
+let currentNetRtt: number | null = null;
+let onlinePanelOpen = false;
+
+function formatLatencyPill(status: import('./types').NetStatus, rtt: number | null): string {
+  const rttText = rtt === null ? '-- ms' : `${rtt} ms`;
+  if (status === 'p2p') return `🟢 P2P · ${rttText}`;
+  if (status === 'relay') return `🟡 CF · ${rttText}`;
+  if (status === 'reconnecting') return '🟠 重连中…';
+  if (status === 'connecting') return '🟠 连接中…';
+  if (status === 'error') return '🔴 异常';
+  return '⚪ 未连接';
+}
+
+function updateLatencyPills(): void {
+  const text = formatLatencyPill(currentNetStatus, currentNetRtt);
+  for (const el of [netPill, panelPill]) {
+    el.textContent = text;
+    el.classList.remove('is-idle', 'is-connecting', 'is-reconnecting', 'is-relay', 'is-p2p', 'is-error');
+    el.classList.add(`is-${currentNetStatus}`);
+  }
+}
+
 const network = new NetworkAdapter({
   onStatus(status, label) {
+    currentNetStatus = status;
     netStatusEl.textContent = label;
     netStatusEl.classList.remove('ok', 'warn');
     if (status === 'p2p' || status === 'relay') {
       netStatusEl.classList.add('ok');
       btnConnect.classList.add('hidden');
       btnDisconnect.classList.remove('hidden');
-    } else if (status === 'error' || status === 'connecting') {
+    } else if (status === 'error' || status === 'connecting' || status === 'reconnecting') {
       netStatusEl.classList.add('warn');
       btnConnect.classList.remove('hidden');
       btnDisconnect.classList.add('hidden');
@@ -102,9 +136,15 @@ const network = new NetworkAdapter({
       btnConnect.classList.remove('hidden');
       btnDisconnect.classList.add('hidden');
     }
+    updateLatencyPills();
   },
   onRtt(ms) {
+    currentNetRtt = ms;
     netRttEl.textContent = ms === null ? '' : `${ms} ms`;
+    updateLatencyPills();
+  },
+  onRoleChange(role) {
+    btnRoleToggle.textContent = `身份: ${role.toUpperCase()}`;
   },
   onRemoteEvent(ev) {
     if (ev === 'RESET') {
@@ -112,8 +152,16 @@ const network = new NetworkAdapter({
     } else if (ev === 'SPAWN_ORB') {
       world.spawnTestOrb();
     }
+  },
+  onWorldSync(pkt) {
+    world.applyWorldSync(pkt);
   }
 });
+
+// Pre-fill signaling URL & room code from URL params (?relay=...&room=...) or localStorage
+wsUrlInput.value = getEffectiveRelayWsUrl();
+roomInput.value = getEffectiveRoomCode();
+updateLatencyPills();
 
 // Input tracking
 const keys = new Set<string>();
@@ -289,14 +337,15 @@ function cycleAiMode(): void {
   updateAiButtonUi();
 }
 
-function setMode(next: ControlMode): void {
+function setMode(next: ControlMode, openPanel = next === 'online'): void {
   mode = next;
   const isOnline = next === 'online';
+  onlinePanelOpen = isOnline && openPanel;
   btnModeLocal.classList.toggle('active', !isOnline);
   btnModeLocal.setAttribute('aria-selected', String(!isOnline));
   btnModeOnline.classList.toggle('active', isOnline);
   btnModeOnline.setAttribute('aria-selected', String(isOnline));
-  onlinePanel.classList.toggle('hidden', !isOnline);
+  onlinePanel.classList.toggle('hidden', !onlinePanelOpen);
   btnAiToggle.classList.toggle('hidden', isOnline);
   statusBadge.textContent = isOnline ? '联机测试模式' : AI_STATUS_LABELS[aiMode];
   if (!isOnline) {
@@ -314,13 +363,27 @@ function resetGame(broadcast: boolean): void {
 }
 
 btnModeLocal.addEventListener('click', () => setMode('local'));
-btnModeOnline.addEventListener('click', () => setMode('online'));
+btnModeOnline.addEventListener('click', () => setMode('online', true));
+netPill.addEventListener('click', () => {
+  if (mode !== 'online') {
+    setMode('online', true);
+  } else {
+    onlinePanelOpen = !onlinePanelOpen;
+    onlinePanel.classList.toggle('hidden', !onlinePanelOpen);
+  }
+});
 btnAiToggle.addEventListener('click', cycleAiMode);
 updateAiButtonUi();
 btnOrbSpawn.addEventListener('click', () => {
   unlockAudio();
+  if (mode === 'online' && network.isActive() && !network.isHost()) {
+    network.sendEvent('SPAWN_ORB');
+    return;
+  }
   world.spawnTestOrb();
-  if (mode === 'online') network.sendEvent('SPAWN_ORB');
+  if (mode === 'online' && network.isActive()) {
+    network.sendWorldSync(world.orbs, world.stats, performance.now(), true);
+  }
 });
 btnMute.addEventListener('click', () => {
   const muted = sound.toggleMute();
@@ -333,16 +396,44 @@ btnReplay.addEventListener('click', () => resetGame(true));
 btnRoleToggle.addEventListener('click', () => {
   const next = network.getRole() === 'p1' ? 'p2' : 'p1';
   network.setRole(next);
-  btnRoleToggle.textContent = `身份: ${next.toUpperCase()}`;
 });
 
 btnConnect.addEventListener('click', () => {
-  network.connect(wsUrlInput.value, roomInput.value);
+  const normalizedRoom = normalizeRoomCode(roomInput.value);
+  roomInput.value = normalizedRoom;
+  network.connect(wsUrlInput.value, normalizedRoom);
 });
 
 btnDisconnect.addEventListener('click', () => {
   network.disconnect();
 });
+
+btnCopyInvite.addEventListener('click', () => {
+  const normalizedRoom = normalizeRoomCode(roomInput.value);
+  roomInput.value = normalizedRoom;
+  const inviteUrl = buildInviteUrl(wsUrlInput.value, normalizedRoom);
+  const doneLabel = '✅ 已复制邀请链接';
+  const prevLabel = '一键复制邀请链接';
+  const showDone = (): void => {
+    btnCopyInvite.textContent = doneLabel;
+    window.setTimeout(() => {
+      btnCopyInvite.textContent = prevLabel;
+    }, 1800);
+  };
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(inviteUrl).then(showDone).catch(() => {
+      window.prompt('复制此邀请链接发给伙伴：', inviteUrl);
+    });
+  } else {
+    window.prompt('复制此邀请链接发给伙伴：', inviteUrl);
+  }
+});
+
+// Auto-join room when friend opens an invite link with valid ?relay=...&room=...
+if (hasInviteParams()) {
+  setMode('online', false);
+  network.connect(wsUrlInput.value, roomInput.value);
+}
 
 // Main animation loop
 let lastTime = performance.now();
@@ -373,22 +464,27 @@ function frame(now: number): void {
   if (mode === 'online' && network.isActive()) {
     const myRole = network.getRole();
     const remoteRole = myRole === 'p1' ? 'p2' : 'p1';
+    const isHost = network.isHost();
     const localInput = myRole === 'p1' ? p1In : { ...p1In, left: p1In.left || p2In.left, right: p1In.right || p2In.right, jumpHeld: p1In.jumpHeld || p2In.jumpHeld, jumpPressed: p1In.jumpPressed || p2In.jumpPressed, anchor: p1In.anchor || p2In.anchor };
 
     world.step(
       dt,
       myRole === 'p1' ? localInput : emptyInput(),
       myRole === 'p2' ? localInput : emptyInput(),
-      { remotePlayer: remoteRole, aiFor: null }
+      { remotePlayer: remoteRole, aiFor: null, isAuthority: isHost }
     );
     network.applyRemoteInterpolation(remoteRole === 'p1' ? world.p1 : world.p2, dt);
-    network.sendLocalState(myRole === 'p1' ? world.p1 : world.p2, now);
+    network.sendLocalState(myRole === 'p1' ? world.p1 : world.p2, world.rope, now);
+    if (isHost) {
+      network.sendWorldSync(world.orbs, world.stats, now);
+    }
   } else {
     const useAiForP2 = mode === 'local' && now > p2ManualOverrideUntil;
     world.step(dt, p1In, p2In, {
       remotePlayer: null,
       aiFor: useAiForP2 ? 'p2' : null,
-      aiMode
+      aiMode,
+      isAuthority: true
     });
   }
 

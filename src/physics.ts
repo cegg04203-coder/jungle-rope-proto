@@ -10,6 +10,7 @@ import type {
   Firefly,
   GameStats,
   LevelDef,
+  NetWorldSyncPacket,
   Particle,
   Platform,
   PlayerId,
@@ -241,9 +242,11 @@ export class GameWorld {
       remotePlayer?: PlayerId | null;
       aiFor?: PlayerId | null;
       aiMode?: AiMode;
+      isAuthority?: boolean;
     }
   ): void {
     const dt = Math.min(MAX_DT, Math.max(0, rawDt));
+    const isAuthority = opts?.isAuthority ?? true;
     this.time += dt;
     this.aiMode = opts?.aiMode ?? 'smart';
     this.aiActive = Boolean(opts?.aiFor);
@@ -265,13 +268,15 @@ export class GameWorld {
       this.stats.winTimer += dt;
     }
 
-    // Periodic ambient orb drop when player hovers around the chasm
-    this.autoOrbTimer -= dt;
-    const midActive =
-      (this.p1.x > 330 && this.p1.x < 940) || (this.p2.x > 330 && this.p2.x < 940);
-    if (this.autoOrbTimer <= 0 && midActive && this.orbs.length < 2 && !this.stats.won) {
-      this.spawnTestOrb();
-      this.autoOrbTimer = 5.6;
+    // Periodic ambient orb drop (host-authoritative in online mode)
+    if (isAuthority) {
+      this.autoOrbTimer -= dt;
+      const midActive =
+        (this.p1.x > 330 && this.p1.x < 940) || (this.p2.x > 330 && this.p2.x < 940);
+      if (this.autoOrbTimer <= 0 && midActive && this.orbs.length < 2 && !this.stats.won) {
+        this.spawnTestOrb();
+        this.autoOrbTimer = 5.6;
+      }
     }
 
     this.accumulator += dt;
@@ -299,8 +304,55 @@ export class GameWorld {
     this.p1DangleHint = !this.p1.grounded && this.p1.y > 505 && this.p1.x > 380 && this.p1.x < 890;
     this.p2DangleHint = !this.p2.grounded && this.p2.y > 505 && this.p2.x > 380 && this.p2.x < 890;
 
-    // Check dual stele arrival
-    this.checkVictory();
+    // Check dual stele arrival (host-authoritative in online mode)
+    if (isAuthority) {
+      this.checkVictory();
+    }
+  }
+
+  /** Apply host-authoritative orb positions and victory stats on guest */
+  applyWorldSync(pkt: NetWorldSyncPacket): void {
+    this.orbs = pkt.orbs.map((item) => {
+      const existing = this.orbs.find((o) => o.id === item.id);
+      if (existing) {
+        return {
+          ...existing,
+          x: existing.x + (item.x - existing.x) * 0.45,
+          y: existing.y + (item.y - existing.y) * 0.45,
+          vx: item.vx,
+          vy: item.vy,
+          bounces: item.bounces,
+          rotation: item.rotation,
+          vRot: item.vRot,
+          life: item.life
+        };
+      }
+      return {
+        id: item.id,
+        x: item.x,
+        y: item.y,
+        vx: item.vx,
+        vy: item.vy,
+        r: item.r,
+        kind: item.kind,
+        bounces: item.bounces,
+        hitCooldown: 0,
+        rotation: item.rotation,
+        vRot: item.vRot,
+        life: item.life,
+        glow: 1
+      };
+    });
+
+    this.stats.rescues = pkt.rescues;
+    this.stats.deflects = pkt.deflects;
+    this.stats.elapsed = pkt.elapsed;
+    if (pkt.won && !this.stats.won) {
+      this.stats.won = true;
+      this.stats.winTimer = 0.7;
+      this.sound.playVictory();
+      this.shake = 7;
+    }
   }
 
   private substep(

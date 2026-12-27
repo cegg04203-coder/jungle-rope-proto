@@ -213,6 +213,47 @@ input {
   font-size: 14px;
 }
 
+/* 实时延迟胶囊 */
+.net-pill {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 22, 19, 0.62);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.net-pill.is-p2p {
+  border-color: rgba(89, 214, 179, 0.65);
+  background: rgba(24, 72, 59, 0.56);
+  color: #baffea;
+}
+
+.net-pill.is-relay {
+  border-color: rgba(244, 182, 91, 0.65);
+  background: rgba(78, 54, 18, 0.56);
+  color: #ffe8ad;
+}
+
+.net-pill.is-reconnecting,
+.net-pill.is-connecting {
+  border-color: rgba(255, 168, 76, 0.68);
+  background: rgba(78, 42, 14, 0.56);
+  color: #ffd39b;
+}
+
+.net-pill.is-error {
+  border-color: rgba(244, 114, 102, 0.65);
+  background: rgba(76, 26, 24, 0.56);
+  color: #ffc5bf;
+}
+
 /* 联机配置面板 */
 .online-panel {
   position: absolute;
@@ -220,17 +261,38 @@ input {
   left: 50%;
   transform: translateX(-50%);
   width: min(560px, calc(100% - 24px));
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 14px;
-  background: rgba(13, 24, 21, 0.82);
+  background: rgba(13, 24, 21, 0.86);
   border: 1px solid var(--glass-border);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.46);
   z-index: 25;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
+}
+
+.online-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.online-panel-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--amber-soft);
+  letter-spacing: 0.02em;
+}
+
+.online-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .online-panel.hidden,

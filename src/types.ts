@@ -147,8 +147,23 @@ export interface GameStats {
   winTimer: number;
 }
 
+export interface OrbSyncItem {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  kind: 'stone' | 'firefly';
+  bounces: number;
+  rotation: number;
+  vRot: number;
+  life: number;
+}
+
 export interface NetPlayerPacket {
   type: 'STATE';
+  senderId: string;
   role: PlayerId;
   x: number;
   y: number;
@@ -156,23 +171,44 @@ export interface NetPlayerPacket {
   vy: number;
   facing: 1 | -1;
   grounded: boolean;
+  jumping: boolean;
   anchored: boolean;
+  isAnchoring: boolean;
+  dangling: boolean;
+  ropeStart?: Vec2;
+  ropeEnd?: Vec2;
+  ropeTension?: number;
+  ropeTaut?: boolean;
+  sentAt: number;
+}
+
+export interface NetWorldSyncPacket {
+  type: 'WORLD_SYNC';
+  senderId: string;
+  role: PlayerId;
+  orbs: OrbSyncItem[];
+  won: boolean;
+  elapsed: number;
+  rescues: number;
+  deflects: number;
   sentAt: number;
 }
 
 export interface NetEventPacket {
   type: 'EVENT';
+  senderId: string;
   role: PlayerId;
-  event: 'RESET' | 'SPAWN_ORB' | 'JUMP';
+  event: 'RESET' | 'SPAWN_ORB' | 'JUMP' | 'VICTORY';
   sentAt: number;
 }
 
 export interface NetPingPacket {
   type: 'PING' | 'PONG' | '__ping' | '__pong';
+  t?: number;
   sentAt?: number;
 }
 
-export type NetStatus = 'idle' | 'connecting' | 'relay' | 'p2p' | 'error';
+export type NetStatus = 'idle' | 'connecting' | 'relay' | 'p2p' | 'reconnecting' | 'error';
 
 export interface RemoteInterpState {
   targetX: number;
@@ -181,7 +217,13 @@ export interface RemoteInterpState {
   targetVy: number;
   facing: 1 | -1;
   grounded: boolean;
+  jumping: boolean;
   anchored: boolean;
+  dangling: boolean;
+  ropeStart: Vec2 | null;
+  ropeEnd: Vec2 | null;
+  ropeTension: number;
+  ropeTaut: boolean;
   lastPacketAt: number;
   hasData: boolean;
 }
