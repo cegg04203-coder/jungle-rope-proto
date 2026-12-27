@@ -34,8 +34,8 @@
           </div>
 
           <div class="hud-actions">
-            <button id="btn-ai-toggle" class="chip-btn active" type="button" title="Tab 切换 AI 助手">
-              AI 助手: 开
+            <button id="btn-ai-toggle" class="chip-btn active ai-mode-btn" type="button" title="Tab 切换 AI 搭档行为">
+              🤖 智能协同
             </button>
             <button id="btn-orb-spawn" class="chip-btn" type="button" title="投放测试石球弹射">
               投石球
@@ -104,11 +104,20 @@
           </div>
         </div>
 
-        <!-- 触控按键层（移动端 / 触屏自动显现） -->
+        <!-- 触控按键层（移动端 / 触屏自动显现：人体工学弧形布局） -->
         <div class="touch-controls" id="touch-controls" aria-hidden="false">
           <div class="touch-left">
-            <button id="touch-left" class="touch-btn dir-btn" type="button" aria-label="向左">←</button>
-            <button id="touch-right" class="touch-btn dir-btn" type="button" aria-label="向右">→</button>
+            <div
+              id="touch-move-pad"
+              class="move-slider-pad"
+              role="application"
+              aria-label="左右滑动移动"
+            >
+              <span class="slider-chevron left" id="slider-arrow-left" aria-hidden="true">‹</span>
+              <div class="slider-track" aria-hidden="true"></div>
+              <div class="slider-thumb" id="slider-thumb" aria-hidden="true"></div>
+              <span class="slider-chevron right" id="slider-arrow-right" aria-hidden="true">›</span>
+            </div>
           </div>
           <div class="touch-right">
             <button id="touch-anchor" class="touch-btn action-btn anchor-btn" type="button" aria-label="锚定与拉绳">

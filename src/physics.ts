@@ -5,6 +5,8 @@ import {
   ROPE_TENSION_START
 } from './level';
 import type {
+  AiMode,
+  AiPhase,
   Firefly,
   GameStats,
   LevelDef,
@@ -154,6 +156,9 @@ export class GameWorld {
   // AI internal state
   private aiJumpCooldown = 0;
   private aiOrbTargetX: number | null = null;
+  private aiMode: AiMode = 'smart';
+  private aiPhase: AiPhase = 'escort';
+  private aiActive = false;
 
   constructor(level: LevelDef, sound: SoundEngine) {
     this.level = level;
@@ -220,6 +225,14 @@ export class GameWorld {
     this.spawnSparkBurst(spawner.x, spawner.y + 8, kind === 'stone' ? '#ffd384' : '#96ffdd', 8);
   }
 
+  getP2Badge(): string {
+    if (!this.aiActive) return 'P2';
+    if (this.aiMode === 'anchor') return 'P2 · ⚓';
+    if (this.aiMode === 'follow') return 'P2 · 🪂';
+    if (this.aiPhase === 'rescue_pull' || this.aiPhase === 'anchor_support') return 'P2 · ⚓';
+    return 'P2 · 🤖';
+  }
+
   step(
     rawDt: number,
     in1: PlayerInput,
@@ -227,10 +240,13 @@ export class GameWorld {
     opts?: {
       remotePlayer?: PlayerId | null;
       aiFor?: PlayerId | null;
+      aiMode?: AiMode;
     }
   ): void {
     const dt = Math.min(MAX_DT, Math.max(0, rawDt));
     this.time += dt;
+    this.aiMode = opts?.aiMode ?? 'smart';
+    this.aiActive = Boolean(opts?.aiFor);
 
     // Update ambient visuals even during hitstop
     this.updateFireflies(dt);
@@ -848,13 +864,69 @@ export class GameWorld {
   private computeAiInput(me: PlayerState, partner: PlayerState, dt: number): PlayerInput {
     this.aiJumpCooldown = Math.max(0, this.aiJumpCooldown - dt);
     const input = emptyInput();
+    const myPlat = this.findPlatformUnder(me);
+    const partnerPlat = this.findPlatformUnder(partner);
+    const overAbyss =
+      !partner.grounded &&
+      ((partner.x > 365 && partner.x < 905) || partner.y > 504);
 
-    // Priority 1: If human partner fell into the chasm, anchor & rescue them!
-    const partnerInTrouble = !partner.grounded && partner.y > 504 && partner.x > 380 && partner.x < 890;
-    if (partnerInTrouble && me.grounded) {
-      // Plant feet firmly and pull away from the chasm!
+    // Mode: ⚓ 原地死锚 (stay rock-solid where grounded; reel inward if partner falls)
+    if (this.aiMode === 'anchor') {
+      this.aiPhase = 'anchor_support';
+      if (me.grounded) {
+        input.anchor = true;
+        if (overAbyss) {
+          // Actively pull partner back toward shore/platform center while anchored
+          const safeCenter = myPlat ? myPlat.x + myPlat.w * 0.5 : me.x;
+          if (partner.x > me.x && me.x > safeCenter - 20) input.left = true;
+          else if (partner.x < me.x && me.x < safeCenter + 20) input.right = true;
+        }
+      } else if (me.dangling) {
+        input.jumpPressed = true;
+        input.jumpHeld = true;
+      }
+      return input;
+    }
+
+    // Mode: 🪂 主动跟跳 (aggressively mirror & leap across gaps with partner)
+    if (this.aiMode === 'follow') {
+      this.aiPhase = 'follow_jump';
+      const targetX = partner.x - partner.facing * 68;
+      const dx = targetX - me.x;
+      if (dx > 14) input.right = true;
+      else if (dx < -14) input.left = true;
+
+      if (me.grounded && myPlat && this.aiJumpCooldown <= 0) {
+        const atRightEdge = input.right && me.x > myPlat.x + myPlat.w - 32;
+        const atLeftEdge = input.left && me.x < myPlat.x + 32;
+        const partnerJumped = !partner.grounded && partner.vy < -160 && Math.abs(partner.x - me.x) < 250;
+        if (atRightEdge || atLeftEdge || partnerJumped || partner.y < me.y - 54) {
+          input.jumpPressed = true;
+          input.jumpHeld = true;
+          this.aiJumpCooldown = 0.28;
+        }
+      } else if (!me.grounded && me.vy < 0) {
+        input.jumpHeld = true;
+      }
+      return input;
+    }
+
+    // Mode: 🤖 智能协同 (Smart State Machine)
+    // State 1: Rescue Pull — partner fell into abyss / dangling -> anchor & reel inward!
+    const partnerNeedsRescue =
+      !partner.grounded &&
+      (partner.inMist || partner.dangling || partner.y > 502) &&
+      partner.x > 360 &&
+      partner.x < 910;
+    if (partnerNeedsRescue && me.grounded) {
+      this.aiPhase = 'rescue_pull';
       input.anchor = true;
-      if (partner.x > me.x) {
+      // Pull away from partner toward the interior of the current platform
+      if (myPlat) {
+        const innerX = partner.x > me.x ? myPlat.x + 28 : myPlat.x + myPlat.w - 28;
+        if (partner.x > me.x && me.x > innerX) input.left = true;
+        else if (partner.x < me.x && me.x < innerX) input.right = true;
+      } else if (partner.x > me.x) {
         input.left = true;
       } else {
         input.right = true;
@@ -862,7 +934,25 @@ export class GameWorld {
       return input;
     }
 
-    // Priority 2: If there's a falling orb near mid-chasm and both grounded, stretch rope a bit
+    // State 2: Auto Anchor Fulcrum — partner jumped & is airborne over chasm/far stretch
+    const partnerAirborneSwing =
+      !partner.grounded &&
+      me.grounded &&
+      myPlat !== null &&
+      (overAbyss || this.rope.distance > ROPE_FREE_LENGTH * 0.94 || partner.y < me.y - 34);
+    if (partnerAirborneSwing) {
+      this.aiPhase = 'anchor_support';
+      input.anchor = true;
+      // Slight gentle bracing counter-pull when rope gets tight so player swings smoothly
+      if (this.rope.taut) {
+        if (partner.x > me.x) input.left = true;
+        else input.right = true;
+      }
+      return input;
+    }
+
+    // State 3: Safe Escort — follow at comfortable trailing distance, never walk blindly off cliffs
+    this.aiPhase = 'escort';
     const nearestOrb = this.orbs.find((o) => o.y < 390 && o.vy > 0 && o.x > 360 && o.x < 880);
     if (nearestOrb && me.grounded && Math.abs(partner.x - nearestOrb.x) < 220) {
       this.aiOrbTargetX = nearestOrb.x + (nearestOrb.x >= partner.x ? 120 : -120);
@@ -870,39 +960,50 @@ export class GameWorld {
       this.aiOrbTargetX = null;
     }
 
-    // Goal target: follow partner at comfortable slack, or head to stele if partner is on right altar
-    let targetX = partner.x - partner.facing * 92;
+    let targetX = partner.x - partner.facing * 94;
     if (partner.x > 890) {
-      targetX = this.level.stele.x + 26;
+      targetX = this.level.stele.x + 28;
     } else if (this.aiOrbTargetX !== null) {
       targetX = Math.max(60, Math.min(this.level.width - 60, this.aiOrbTargetX));
     }
 
-    const dx = targetX - me.x;
-    if (dx > 18) input.right = true;
-    else if (dx < -18) input.left = true;
+    // Determine whether partner has already moved to a different platform
+    const partnerOnOtherPlatform =
+      partnerPlat !== null && myPlat !== null && partnerPlat.id !== myPlat.id;
 
-    // Smart jumping across Borobudur chasm ledges
-    const nearPlatform = this.findPlatformUnder(me);
-    const movingRight = input.right;
-    const movingLeft = input.left;
-    let shouldJump = false;
-
-    if (me.grounded && nearPlatform && this.aiJumpCooldown <= 0) {
-      if (movingRight && me.x > nearPlatform.x + nearPlatform.w - 30) {
-        shouldJump = true;
-      } else if (movingLeft && me.x < nearPlatform.x + 30) {
-        shouldJump = true;
-      } else if (partner.y < me.y - 62 && Math.abs(partner.x - me.x) < 260) {
-        shouldJump = true;
-      } else if (me.dangling) {
-        shouldJump = true;
-      }
+    // Clamp escort movement safely inside current platform unless intentionally jumping to follow
+    if (me.grounded && myPlat && !partnerOnOtherPlatform && !partner.anchored) {
+      const safeMin = myPlat.x + 30;
+      const safeMax = myPlat.x + myPlat.w - 30;
+      targetX = Math.max(safeMin, Math.min(safeMax, targetX));
     }
 
-    // If partner anchors near a ledge to swing, bravely leap forward!
-    if (me.grounded && partner.anchored && Math.abs(partner.x - me.x) > 90 && me.x < partner.x + 40 && this.aiJumpCooldown <= 0) {
-      if (nearPlatform && me.x > nearPlatform.x + nearPlatform.w - 42) {
+    const dx = targetX - me.x;
+    if (dx > 16) input.right = true;
+    else if (dx < -16) input.left = true;
+
+    // Only leap intentionally across platforms when partner is safely on another platform,
+    // anchored as a swing fulcrum, or AI is dangling
+    let shouldJump = false;
+    if (me.grounded && myPlat && this.aiJumpCooldown <= 0) {
+      const atRightEdge = input.right && me.x > myPlat.x + myPlat.w - 34;
+      const atLeftEdge = input.left && me.x < myPlat.x + 34;
+
+      if (partnerOnOtherPlatform && (atRightEdge || atLeftEdge)) {
+        shouldJump = true;
+      } else if (
+        partner.anchored &&
+        Math.abs(partner.x - me.x) > 88 &&
+        (atRightEdge || atLeftEdge)
+      ) {
+        shouldJump = true;
+      } else if (
+        partnerPlat &&
+        partnerPlat.id === myPlat.id &&
+        partner.y < me.y - 62
+      ) {
+        shouldJump = true;
+      } else if (me.dangling) {
         shouldJump = true;
       }
     }

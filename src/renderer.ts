@@ -100,9 +100,10 @@ export class GameRenderer {
     // 10. Glowing Verlet elastic rope
     this.drawRope(ctx, world);
 
-    // 11. Articulated characters
-    this.drawCharacter(ctx, world.p1, world.time);
-    this.drawCharacter(ctx, world.p2, world.time);
+    // 11. Articulated characters (with subtle AI phase badge when active)
+    this.drawCharacter(ctx, world.p1, world.time, 'P1');
+    const p2Badge = world.getP2Badge();
+    this.drawCharacter(ctx, world.p2, world.time, p2Badge);
 
     // 12. Test stone orbs & firefly spheres
     for (const orb of world.orbs) {
@@ -656,146 +657,385 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawCharacter(ctx: CanvasRenderingContext2D, p: PlayerState, time: number): void {
+  private drawCharacter(
+    ctx: CanvasRenderingContext2D,
+    p: PlayerState,
+    time: number,
+    badgeLabel: string
+  ): void {
+    const isP1 = p.id === 'p1';
+    const rimColor = isP1 ? 'rgba(255, 232, 166, 0.78)' : 'rgba(182, 255, 232, 0.72)';
+    const sunRim = 'rgba(255, 238, 184, 0.62)';
+    const capeDeep = isP1 ? '#8c4214' : '#10544a';
+    const capeMid = isP1 ? '#e2983b' : '#35b794';
+    const capeTip = isP1 ? 'rgba(255, 212, 118, 0.28)' : 'rgba(128, 248, 214, 0.28)';
+    const clothTop = isP1 ? '#f0b65c' : '#58dbb8';
+    const clothMid = isP1 ? '#b85f20' : '#1d7d6e';
+    const clothBot = isP1 ? '#642f10' : '#104640';
+    const accentGlow = isP1 ? '#ffd670' : '#7ef9d6';
+
     ctx.save();
 
-    // Anchor glowing ground rune ring
+    // Anchor glowing ground rune ring & warm pillar aura
     if (p.anchorGlow > 0.04) {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.strokeStyle = p.colorGlow;
-      ctx.globalAlpha = p.anchorGlow * 0.85;
-      ctx.lineWidth = 3;
+      ctx.globalAlpha = p.anchorGlow * 0.9;
+      ctx.lineWidth = 2.8;
       ctx.beginPath();
-      ctx.ellipse(p.x, p.y - 1, 24 + Math.sin(time * 8) * 2, 7.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(p.x, p.y - 1, 25 + Math.sin(time * 8) * 2.2, 8, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      const aura = ctx.createRadialGradient(p.x, p.y - 20, 6, p.x, p.y - 20, 40);
-      aura.addColorStop(0, p.id === 'p1' ? `rgba(255,204,96,${0.42 * p.anchorGlow})` : `rgba(88,240,196,${0.42 * p.anchorGlow})`);
+      ctx.globalAlpha = p.anchorGlow * 0.5;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y - 1, 33 + Math.sin(time * 5.2) * 1.5, 10.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const aura = ctx.createRadialGradient(p.x, p.y - 22, 6, p.x, p.y - 22, 44);
+      aura.addColorStop(
+        0,
+        isP1 ? `rgba(255,208,108,${0.44 * p.anchorGlow})` : `rgba(92,242,202,${0.44 * p.anchorGlow})`
+      );
       aura.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(p.x, p.y - 20, 40, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y - 22, 44, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
-    // Physics trailing scarf / cape ribbon (drawn in world coordinates behind character)
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(p.scarf[0].x, p.scarf[0].y);
-    for (let i = 1; i < p.scarf.length - 1; i++) {
-      const mx = (p.scarf[i].x + p.scarf[i + 1].x) * 0.5;
-      const my = (p.scarf[i].y + p.scarf[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(p.scarf[i].x, p.scarf[i].y, mx, my);
-    }
-    const last = p.scarf[p.scarf.length - 1];
-    ctx.lineTo(last.x, last.y);
-    ctx.strokeStyle = p.colorPrimary;
-    ctx.lineWidth = 7.5;
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255, 248, 220, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
+    // Multi-layered fluttering explorer cape/scarf (world-space Verlet ribbon)
+    if (p.scarf.length >= 2) {
+      const upper: Array<{ x: number; y: number }> = [];
+      const lower: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < p.scarf.length; i++) {
+        const cur = p.scarf[i];
+        const prev = p.scarf[Math.max(0, i - 1)];
+        const next = p.scarf[Math.min(p.scarf.length - 1, i + 1)];
+        const tx = next.x - prev.x;
+        const ty = next.y - prev.y;
+        const len = Math.hypot(tx, ty) || 1;
+        const nx = -ty / len;
+        const ny = tx / len;
+        const t = i / (p.scarf.length - 1);
+        const halfThick = 3.2 + t * 5.6;
+        upper.push({ x: cur.x + nx * halfThick * 0.65, y: cur.y + ny * halfThick * 0.65 });
+        lower.push({ x: cur.x - nx * halfThick * 1.15, y: cur.y - ny * halfThick * 1.15 });
+      }
 
-    // Articulated body transform with squash/stretch & forward velocity lean
+      const start = p.scarf[0];
+      const end = p.scarf[p.scarf.length - 1];
+
+      ctx.save();
+      const capeGrad = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
+      capeGrad.addColorStop(0, capeDeep);
+      capeGrad.addColorStop(0.55, capeMid);
+      capeGrad.addColorStop(1, capeTip);
+
+      ctx.beginPath();
+      ctx.moveTo(upper[0].x, upper[0].y);
+      for (let i = 1; i < upper.length; i++) ctx.lineTo(upper[i].x, upper[i].y);
+      for (let i = lower.length - 1; i >= 0; i--) ctx.lineTo(lower[i].x, lower[i].y);
+      ctx.closePath();
+      ctx.fillStyle = capeGrad;
+      ctx.fill();
+
+      // Inner translucent silk stripe layer
+      const innerGrad = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
+      innerGrad.addColorStop(0, isP1 ? 'rgba(255,214,124,0.68)' : 'rgba(140,252,222,0.62)');
+      innerGrad.addColorStop(0.65, isP1 ? 'rgba(244,176,72,0.34)' : 'rgba(72,218,180,0.34)');
+      innerGrad.addColorStop(1, 'rgba(255,250,220,0)');
+      ctx.strokeStyle = innerGrad;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p.scarf[0].x, p.scarf[0].y);
+      for (let i = 1; i < p.scarf.length; i++) ctx.lineTo(p.scarf[i].x, p.scarf[i].y);
+      ctx.stroke();
+
+      // Warm morning rim edge on top fold of cape
+      ctx.strokeStyle = rimColor;
+      ctx.globalAlpha = 0.52;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(upper[0].x, upper[0].y);
+      for (let i = 1; i < upper.length; i++) ctx.lineTo(upper[i].x, upper[i].y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Articulated explorer body (~1:2.6 head-to-body ratio)
     ctx.translate(p.x, p.y);
-    const crouchY = p.anchored ? 6 : 0;
+    const crouchY = p.anchored ? 5.5 : 0;
     ctx.translate(0, crouchY);
     ctx.scale(p.squashX, p.squashY);
     ctx.rotate(p.lean);
 
     const f = p.facing;
     const moving = p.grounded && Math.abs(p.vx) > 20 && !p.anchored;
+    const breathe = !moving && !p.anchored ? Math.sin(time * 3.1 + (isP1 ? 0 : 1.7)) * 0.9 : 0;
     const legSwing = p.anchored
-      ? 0.42
+      ? 0.44
       : moving
-        ? Math.sin(p.runPhase) * 0.65
+        ? Math.sin(p.runPhase) * 0.62
         : !p.grounded
-          ? Math.sin(p.runPhase * 1.4) * 0.35 + (p.vy < 0 ? 0.32 : -0.25)
+          ? Math.sin(p.runPhase * 1.4) * 0.34 + (p.vy < 0 ? 0.34 : -0.24)
           : 0.08;
-    const armSwing = p.anchored ? 0.55 : -legSwing * 0.85;
+    const armSwing = p.anchored ? 0.56 : -legSwing * 0.82;
 
-    // Back leg
-    this.drawLimb(ctx, -3 * f, -18, -legSwing * f, 10, 9, p.colorSecondary, '#2b241d');
-    // Front leg
-    this.drawLimb(ctx, 4 * f, -18, legSwing * f, 10, 9, '#393228', '#221c16');
-
-    // Explorer tunic torso
-    ctx.fillStyle = p.colorSecondary;
+    // Small atmospheric glow behind character so silhouette breathes with morning mist
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const backGlow = ctx.createRadialGradient(0, -28, 4, 0, -28, 28);
+    backGlow.addColorStop(0, isP1 ? 'rgba(255,212,126,0.18)' : 'rgba(110,245,210,0.18)');
+    backGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = backGlow;
     ctx.beginPath();
-    ctx.roundRect(-9, -34, 18, 19, 6);
+    ctx.arc(0, -28, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Small woven explorer backpack behind torso
+    ctx.save();
+    ctx.translate(-f * 9.5, -28.5 + breathe);
+    ctx.rotate(-f * 0.08);
+    const packGrad = ctx.createLinearGradient(-4, -7, 5, 9);
+    packGrad.addColorStop(0, '#7c5d3b');
+    packGrad.addColorStop(1, '#3b2b1d');
+    ctx.fillStyle = packGrad;
+    ctx.beginPath();
+    ctx.roundRect(-5, -6, 10, 14, 3.5);
+    ctx.fill();
+    // Rolled blanket on top of backpack
+    ctx.fillStyle = isP1 ? '#d8a55d' : '#4fa695';
+    ctx.beginPath();
+    ctx.roundRect(-5.5, -9, 11, 5, 2.5);
+    ctx.fill();
+    // Tiny brass strap buckle
+    ctx.fillStyle = '#e8c47a';
+    ctx.fillRect(-1, -1, 2.4, 3);
+    ctx.restore();
+
+    // Back leg + leather boot
+    this.drawExplorerLeg(ctx, -3.5 * f, -16, -legSwing * f, 8.5, 8, '#3f3226', '#211913', isP1);
+
+    // Back arm with bracer
+    this.drawExplorerArm(ctx, -5.5 * f, -29.5 + breathe, armSwing * f, 7, 6.5, clothMid, accentGlow, '#dfba91');
+
+    // Front leg + boot
+    this.drawExplorerLeg(ctx, 3.8 * f, -16, legSwing * f, 8.5, 8, '#4e4132', '#2b2219', isP1);
+
+    // Layered explorer tunic / poncho torso
+    const torsoGrad = ctx.createLinearGradient(-9, -35 + breathe, 9, -15);
+    torsoGrad.addColorStop(0, clothTop);
+    torsoGrad.addColorStop(0.45, clothMid);
+    torsoGrad.addColorStop(1, clothBot);
+    ctx.fillStyle = torsoGrad;
+    ctx.beginPath();
+    ctx.moveTo(-7.5, -33 + breathe);
+    ctx.lineTo(7.5, -33 + breathe);
+    ctx.lineTo(10.8, -14.5 + breathe * 0.4);
+    ctx.quadraticCurveTo(0, -11.5, -10.8, -14.5 + breathe * 0.4);
+    ctx.closePath();
     ctx.fill();
 
-    // Glowing harness chest belt where the tether attaches
-    ctx.strokeStyle = p.colorPrimary;
-    ctx.lineWidth = 3;
+    // Tunic bottom embroidered hem trim
+    ctx.strokeStyle = accentGlow;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-9, -24);
-    ctx.lineTo(9, -24);
+    ctx.moveTo(-9.6, -15.5 + breathe * 0.4);
+    ctx.quadraticCurveTo(0, -12.6, 9.6, -15.5 + breathe * 0.4);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Morning warm rim light along sunlit torso edge
+    ctx.strokeStyle = sunRim;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(f * 7.2, -32.2 + breathe);
+    ctx.lineTo(f * 10.4, -15.2 + breathe * 0.4);
     ctx.stroke();
 
-    // Back arm
-    this.drawLimb(ctx, -5 * f, -31, armSwing * f, 8, 7, p.colorSecondary, '#e2be96');
-    // Front arm (reaches forward slightly when swinging/reeling)
-    this.drawLimb(ctx, 5 * f, -31, -armSwing * f + (p.dangling ? -0.9 * f : 0), 8, 7, p.colorPrimary, '#ecc9a0');
+    // Diagonal shoulder sash & waist harness belt
+    ctx.strokeStyle = '#3c2a1c';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-7, -23.5 + breathe * 0.5);
+    ctx.lineTo(8, -23.5 + breathe * 0.5);
+    ctx.stroke();
 
-    // Head
-    ctx.fillStyle = '#efd0a8';
+    ctx.strokeStyle = p.colorPrimary;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(f * 1, -41, 8.8, 0, Math.PI * 2);
+    ctx.moveTo(-7.2, -23.8 + breathe * 0.5);
+    ctx.lineTo(8.2, -23.8 + breathe * 0.5);
+    ctx.stroke();
+
+    // Glowing rope-knot charm / tassel hanging from waist clasp
+    const charmSway = Math.sin(time * 4.4 + (isP1 ? 0.4 : 2.1)) * 2.2 - p.vx * 0.012;
+    ctx.save();
+    ctx.translate(f * 2.5, -23 + breathe * 0.5);
+    ctx.strokeStyle = '#f8e6b4';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(charmSway * 0.7, 7.5);
+    ctx.stroke();
+    ctx.fillStyle = accentGlow;
+    ctx.shadowColor = accentGlow;
+    ctx.shadowBlur = 9;
+    ctx.beginPath();
+    ctx.arc(charmSway * 0.7, 8.2, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Head (painterly warm sunlit skin shading)
+    const headY = -41.5 + breathe;
+    const headGrad = ctx.createRadialGradient(f * 3, headY - 2, 1.5, f * 0.5, headY + 1, 10.5);
+    headGrad.addColorStop(0, '#ffe3be');
+    headGrad.addColorStop(0.65, '#e7be92');
+    headGrad.addColorStop(1, '#b5845d');
+    ctx.fillStyle = headGrad;
+    ctx.beginPath();
+    ctx.arc(f * 0.8, headY, 8.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Explorer bamboo-woven headband / conical hat brim accent
-    ctx.fillStyle = p.colorPrimary;
+    // Hair tuft & fabric headband ornament under hat
+    ctx.fillStyle = isP1 ? '#3a2518' : '#1b2b2c';
     ctx.beginPath();
-    ctx.ellipse(f * 1, -46.5, 11.5, 3.8, f * -0.06, 0, Math.PI * 2);
+    ctx.arc(f * 0.6, headY - 1.5, 8.9, Math.PI * 0.92, Math.PI * 1.98);
     ctx.fill();
-    ctx.fillStyle = p.colorSecondary;
+    ctx.strokeStyle = p.colorPrimary;
+    ctx.lineWidth = 2.1;
     ctx.beginPath();
-    ctx.arc(f * 1, -46.5, 8.2, Math.PI, 0);
+    ctx.moveTo(-7.2, headY - 3.2);
+    ctx.quadraticCurveTo(f * 1, headY - 5.2, 8.4, headY - 3.2);
+    ctx.stroke();
+
+    // Subtle cheek blush & expressive eye with catchlight
+    ctx.fillStyle = 'rgba(222, 126, 98, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(f * 4.4, headY + 2.6, 2.2, 1.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1d1712';
+    ctx.beginPath();
+    ctx.ellipse(f * 4.5, headY + 0.2, 1.45, 1.9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 250, 232, 0.9)';
+    ctx.beginPath();
+    ctx.arc(f * 4.9, headY - 0.5, 0.65, 0, Math.PI * 2);
     ctx.fill();
 
-    // Expressive eyes facing movement direction
-    ctx.fillStyle = '#1e1915';
+    // Soft shadow under conical bamboo hat brim
+    ctx.fillStyle = 'rgba(34, 22, 16, 0.34)';
     ctx.beginPath();
-    ctx.arc(f * 4.5, -40.8, 1.5, 0, Math.PI * 2);
+    ctx.ellipse(f * 0.8, headY - 4.8, 12.2, 3.2, -f * 0.04, 0, Math.PI * 2);
     ctx.fill();
+
+    // Layered woven bamboo conical hat (斗笠)
+    const hatY = headY - 6.2;
+    ctx.save();
+    ctx.translate(f * 0.6, hatY);
+    ctx.rotate(-f * 0.05);
+
+    const hatGrad = ctx.createLinearGradient(-15, 0, 15, -10);
+    hatGrad.addColorStop(0, isP1 ? '#8a5d29' : '#2f6a5f');
+    hatGrad.addColorStop(0.55, isP1 ? '#e2b25c' : '#58bda1');
+    hatGrad.addColorStop(1, isP1 ? '#ffdfa0' : '#a9f3de');
+    ctx.fillStyle = hatGrad;
+    ctx.beginPath();
+    ctx.moveTo(-16.5, 1.6);
+    ctx.quadraticCurveTo(-5, -8.5, 0, -11.5);
+    ctx.quadraticCurveTo(5, -8.5, 16.5, 1.6);
+    ctx.quadraticCurveTo(0, 4.4, -16.5, 1.6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle woven bamboo ribs
+    ctx.strokeStyle = 'rgba(54, 34, 18, 0.22)';
+    ctx.lineWidth = 0.9;
+    for (const rx of [-10, -5, 0, 5, 10]) {
+      ctx.beginPath();
+      ctx.moveTo(0, -11);
+      ctx.quadraticCurveTo(rx * 0.6, -4, rx, 2.2);
+      ctx.stroke();
+    }
+
+    // Glowing morning rim highlight along upper edge of conical hat
+    ctx.strokeStyle = rimColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-1, -11.2);
+    ctx.quadraticCurveTo(6.5, -7.8, 16, 1.2);
+    ctx.stroke();
+
+    // Tiny woven top finial bead
+    ctx.fillStyle = accentGlow;
+    ctx.beginPath();
+    ctx.arc(0, -11.6, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Small dangling feather / tassel hair ornament on back brim
+    ctx.strokeStyle = isP1 ? '#ffcf6b' : '#7ef7d4';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-f * 11, 2.2);
+    ctx.quadraticCurveTo(-f * 13.5 + charmSway * 0.35, 6.8, -f * 12 + charmSway * 0.55, 10.5);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Front arm with leather bracer & gold/jade cuff trim
+    this.drawExplorerArm(
+      ctx,
+      5.5 * f,
+      -29.5 + breathe,
+      -armSwing * f + (p.dangling ? -0.92 * f : 0),
+      7,
+      6.5,
+      clothTop,
+      accentGlow,
+      '#efd0aa'
+    );
 
     // Rescue golden flash halo
     if (p.rescueFlash > 0.05) {
       ctx.strokeStyle = `rgba(255, 240, 168, ${p.rescueFlash})`;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(0, -26, 26 + (1 - p.rescueFlash) * 14, 0, Math.PI * 2);
+      ctx.arc(0, -26, 28 + (1 - p.rescueFlash) * 14, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     ctx.restore();
 
-    // Tiny floating P1 / P2 badge
+    // Clean floating P1 / P2 badge above conical hat
     ctx.save();
     ctx.font = '700 10px "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = p.id === 'p1' ? '#ffe097' : '#96ffde';
-    ctx.shadowColor = 'rgba(0,0,0,0.65)';
-    ctx.shadowBlur = 4;
-    ctx.fillText(p.id.toUpperCase(), p.x, p.y - 59);
+    ctx.fillStyle = isP1 ? '#ffe29c' : '#9cffdf';
+    ctx.shadowColor = 'rgba(0,0,0,0.72)';
+    ctx.shadowBlur = 5;
+    ctx.fillText(badgeLabel, p.x, p.y - 66);
     ctx.restore();
   }
 
-  private drawLimb(
+  private drawExplorerLeg(
     ctx: CanvasRenderingContext2D,
     ox: number,
     oy: number,
     angle: number,
     upperLen: number,
     lowerLen: number,
-    upperColor: string,
-    endColor: string
+    pantColor: string,
+    bootColor: string,
+    isP1: boolean
   ): void {
     const mx = ox + Math.sin(angle) * upperLen;
     const my = oy + Math.cos(angle) * upperLen;
@@ -804,19 +1044,75 @@ export class GameRenderer {
     const ey = my + Math.cos(bend) * lowerLen;
 
     ctx.lineCap = 'round';
-    ctx.strokeStyle = upperColor;
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = pantColor;
+    ctx.lineWidth = 5.4;
     ctx.beginPath();
     ctx.moveTo(ox, oy);
     ctx.lineTo(mx, my);
     ctx.stroke();
 
-    ctx.strokeStyle = endColor;
-    ctx.lineWidth = 4.4;
+    ctx.strokeStyle = bootColor;
+    ctx.lineWidth = 4.8;
     ctx.beginPath();
     ctx.moveTo(mx, my);
     ctx.lineTo(ex, ey);
     ctx.stroke();
+
+    // Tiny ankle wrap trim
+    ctx.strokeStyle = isP1 ? 'rgba(244,198,112,0.58)' : 'rgba(104,236,198,0.58)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(mx - 2.2, my + 1.5);
+    ctx.lineTo(mx + 2.2, my + 1.5);
+    ctx.stroke();
+  }
+
+  private drawExplorerArm(
+    ctx: CanvasRenderingContext2D,
+    ox: number,
+    oy: number,
+    angle: number,
+    upperLen: number,
+    lowerLen: number,
+    sleeveColor: string,
+    trimColor: string,
+    handColor: string
+  ): void {
+    const mx = ox + Math.sin(angle) * upperLen;
+    const my = oy + Math.cos(angle) * upperLen;
+    const bend = angle * 0.62;
+    const ex = mx + Math.sin(bend) * lowerLen;
+    const ey = my + Math.cos(bend) * lowerLen;
+
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = sleeveColor;
+    ctx.lineWidth = 4.6;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(mx, my);
+    ctx.stroke();
+
+    // Forearm leather bracer (护腕)
+    ctx.strokeStyle = '#473120';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(mx, my);
+    ctx.lineTo(mx + (ex - mx) * 0.72, my + (ey - my) * 0.72);
+    ctx.stroke();
+
+    // Gold/jade bracer cuff highlight
+    ctx.strokeStyle = trimColor;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(mx - 1.8, my + 0.8);
+    ctx.lineTo(mx + 1.8, my + 0.8);
+    ctx.stroke();
+
+    // Hand
+    ctx.fillStyle = handColor;
+    ctx.beginPath();
+    ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   private drawOrb(ctx: CanvasRenderingContext2D, orb: TestOrb, time: number): void {

@@ -4,7 +4,7 @@ import { BOROBUDUR_LEVEL } from './level';
 import { NetworkAdapter } from './network';
 import { emptyInput, GameWorld } from './physics';
 import { GameRenderer } from './renderer';
-import type { ControlMode, PlayerInput } from './types';
+import type { AiMode, ControlMode, PlayerInput } from './types';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -35,9 +35,11 @@ const statusBadge = byId<HTMLElement>('status-badge');
 const victoryOverlay = byId<HTMLElement>('victory-overlay');
 const victoryStats = byId<HTMLElement>('victory-stats');
 
-// Touch buttons
-const touchLeft = byId<HTMLButtonElement>('touch-left');
-const touchRight = byId<HTMLButtonElement>('touch-right');
+// Touch ergonomic controls
+const movePad = byId<HTMLElement>('touch-move-pad');
+const sliderThumb = byId<HTMLElement>('slider-thumb');
+const sliderArrowLeft = byId<HTMLElement>('slider-arrow-left');
+const sliderArrowRight = byId<HTMLElement>('slider-arrow-right');
 const touchJump = byId<HTMLButtonElement>('touch-jump');
 const touchAnchor = byId<HTMLButtonElement>('touch-anchor');
 
@@ -56,13 +58,31 @@ window.addEventListener('contextmenu', (e) => {
     e.preventDefault();
   }
 });
+window.addEventListener('selectstart', (e) => {
+  if (!(e.target instanceof HTMLInputElement)) {
+    e.preventDefault();
+  }
+});
 
 const sound = new SoundEngine();
 const world = new GameWorld(BOROBUDUR_LEVEL, sound);
 const renderer = new GameRenderer(ctx);
 
+const AI_MODES: AiMode[] = ['smart', 'anchor', 'follow'];
+const AI_MODE_LABELS: Record<AiMode, string> = {
+  smart: '🤖 智能协同',
+  anchor: '⚓ 原地死锚',
+  follow: '🪂 主动跟跳'
+};
+const AI_STATUS_LABELS: Record<AiMode, string> = {
+  smart: '单人 + AI 智能协同',
+  anchor: '单人 + AI 原地死锚',
+  follow: '单人 + AI 主动跟跳'
+};
+
 let mode: ControlMode = 'local';
-let aiEnabled = true;
+let aiModeIndex = 0;
+let aiMode: AiMode = AI_MODES[aiModeIndex];
 let p2ManualOverrideUntil = 0;
 let victoryShown = false;
 
@@ -116,7 +136,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'Tab' && !e.repeat) {
-    toggleAi();
+    cycleAiMode();
     return;
   }
   if (e.code === 'KeyR' && !e.repeat) {
@@ -148,10 +168,75 @@ window.addEventListener('keyup', (e) => {
 
 window.addEventListener('blur', () => {
   keys.clear();
-  touchState.left = false;
-  touchState.right = false;
+  resetMoveSlider();
   touchState.jumpHeld = false;
   touchState.anchor = false;
+  touchJump.classList.remove('pressed');
+  touchAnchor.classList.remove('pressed');
+});
+
+// Single-thumb wide horizontal movement slider with seamless direction switching
+let movePointerId: number | null = null;
+
+function updateMoveSlider(clientX: number): void {
+  const rect = movePad.getBoundingClientRect();
+  const centerX = rect.left + rect.width * 0.5;
+  const maxTravel = Math.max(24, rect.width * 0.5 - 30);
+  const rawOffset = clientX - centerX;
+  const clamped = Math.max(-maxTravel, Math.min(maxTravel, rawOffset));
+  const norm = clamped / maxTravel;
+  const deadzone = 0.14;
+
+  touchState.left = norm < -deadzone;
+  touchState.right = norm > deadzone;
+  sliderThumb.style.transform = `translate(-50%, -50%) translateX(${clamped.toFixed(1)}px)`;
+  sliderArrowLeft.classList.toggle('active', touchState.left);
+  sliderArrowRight.classList.toggle('active', touchState.right);
+}
+
+function resetMoveSlider(): void {
+  movePointerId = null;
+  touchState.left = false;
+  touchState.right = false;
+  movePad.classList.remove('active');
+  sliderThumb.style.transform = 'translate(-50%, -50%) translateX(0px)';
+  sliderArrowLeft.classList.remove('active');
+  sliderArrowRight.classList.remove('active');
+}
+
+movePad.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  unlockAudio();
+  movePointerId = e.pointerId;
+  movePad.classList.add('active');
+  try {
+    movePad.setPointerCapture(e.pointerId);
+  } catch {
+    // ignore
+  }
+  updateMoveSlider(e.clientX);
+});
+
+movePad.addEventListener('pointermove', (e) => {
+  if (movePointerId !== e.pointerId) return;
+  e.preventDefault();
+  updateMoveSlider(e.clientX);
+});
+
+movePad.addEventListener('pointerup', (e) => {
+  if (movePointerId !== e.pointerId) return;
+  e.preventDefault();
+  resetMoveSlider();
+});
+
+movePad.addEventListener('pointercancel', (e) => {
+  if (movePointerId !== e.pointerId) return;
+  e.preventDefault();
+  resetMoveSlider();
+});
+
+movePad.addEventListener('lostpointercapture', () => {
+  if (movePointerId !== null) resetMoveSlider();
 });
 
 function bindTouchHold(
@@ -180,12 +265,6 @@ function bindTouchHold(
   btn.addEventListener('lostpointercapture', release);
 }
 
-bindTouchHold(touchLeft, (p) => {
-  touchState.left = p;
-});
-bindTouchHold(touchRight, (p) => {
-  touchState.right = p;
-});
 bindTouchHold(touchJump, (p) => {
   if (p && !touchState.jumpHeld) touchState.jumpQueued = true;
   touchState.jumpHeld = p;
@@ -194,11 +273,20 @@ bindTouchHold(touchAnchor, (p) => {
   touchState.anchor = p;
 });
 
-function toggleAi(): void {
-  aiEnabled = !aiEnabled;
-  btnAiToggle.classList.toggle('active', aiEnabled);
-  btnAiToggle.textContent = aiEnabled ? 'AI 助手: 开' : 'AI 助手: 关';
-  statusBadge.textContent = mode === 'online' ? '联机测试模式' : aiEnabled ? '单人 + AI 助手' : '双人同屏双控';
+function updateAiButtonUi(): void {
+  btnAiToggle.textContent = AI_MODE_LABELS[aiMode];
+  btnAiToggle.classList.remove('mode-smart', 'mode-anchor', 'mode-follow');
+  btnAiToggle.classList.add('active', `mode-${aiMode}`);
+  if (mode === 'local') {
+    statusBadge.textContent = AI_STATUS_LABELS[aiMode];
+  }
+}
+
+function cycleAiMode(): void {
+  aiModeIndex = (aiModeIndex + 1) % AI_MODES.length;
+  aiMode = AI_MODES[aiModeIndex];
+  p2ManualOverrideUntil = 0;
+  updateAiButtonUi();
 }
 
 function setMode(next: ControlMode): void {
@@ -210,7 +298,7 @@ function setMode(next: ControlMode): void {
   btnModeOnline.setAttribute('aria-selected', String(isOnline));
   onlinePanel.classList.toggle('hidden', !isOnline);
   btnAiToggle.classList.toggle('hidden', isOnline);
-  statusBadge.textContent = isOnline ? '联机测试模式' : aiEnabled ? '单人 + AI 助手' : '双人同屏双控';
+  statusBadge.textContent = isOnline ? '联机测试模式' : AI_STATUS_LABELS[aiMode];
   if (!isOnline) {
     network.disconnect();
   }
@@ -227,7 +315,8 @@ function resetGame(broadcast: boolean): void {
 
 btnModeLocal.addEventListener('click', () => setMode('local'));
 btnModeOnline.addEventListener('click', () => setMode('online'));
-btnAiToggle.addEventListener('click', toggleAi);
+btnAiToggle.addEventListener('click', cycleAiMode);
+updateAiButtonUi();
 btnOrbSpawn.addEventListener('click', () => {
   unlockAudio();
   world.spawnTestOrb();
@@ -295,8 +384,12 @@ function frame(now: number): void {
     network.applyRemoteInterpolation(remoteRole === 'p1' ? world.p1 : world.p2, dt);
     network.sendLocalState(myRole === 'p1' ? world.p1 : world.p2, now);
   } else {
-    const useAiForP2 = mode === 'local' && aiEnabled && now > p2ManualOverrideUntil;
-    world.step(dt, p1In, p2In, { remotePlayer: null, aiFor: useAiForP2 ? 'p2' : null });
+    const useAiForP2 = mode === 'local' && now > p2ManualOverrideUntil;
+    world.step(dt, p1In, p2In, {
+      remotePlayer: null,
+      aiFor: useAiForP2 ? 'p2' : null,
+      aiMode
+    });
   }
 
   renderer.render(world);

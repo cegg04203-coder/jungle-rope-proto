@@ -1,5 +1,7 @@
 export type ControlMode = 'local' | 'online';
 export type PlayerId = 'p1' | 'p2';
+export type AiMode = 'smart' | 'anchor' | 'follow';
+export type AiPhase = 'escort' | 'anchor_support' | 'rescue_pull' | 'follow_jump';
 
 export interface Vec2 {
   x: number;
